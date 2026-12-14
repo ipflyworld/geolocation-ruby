@@ -1,72 +1,79 @@
-# IPFly Ruby SDK
+# IPFly Ruby SDK · IP geolocation API
 
-A dependency-free Ruby client for the [IPFly](https://ipfly.world) IP geolocation API. One file, standard library only — it handles caching, retries, rate limiting, thread-safe request de-duplication, and batch lookups for you.
+The [IPFly](https://ipfly.world/) Ruby client turns an IPv4 or IPv6 address into country, city, currency and time zone data. Suggest an IANA time zone such as `America/Toronto` at onboarding. Store the user's confirmed choice so Rails can schedule reports through daylight saving changes. The example falls back to UTC.
 
-- **Zero gems required** — only `net/http`, `json`, `ipaddr`, `monitor`, and `thread` from the standard library
-- **TTL + LRU caching** — in memory, or persisted to a JSON file across process runs
-- **Resilient** — automatic retry with exponential backoff + jitter on network/5xx failures
-- **Thread-safe de-duplication** — two threads looking up the same IP at the same time share one HTTP request
-- **Efficient batching** — a bounded worker-thread pool for looking up many IPs at once
-- **Typed errors** — a single `IPFly::Error` with `#status` and `#code`
-- Works with **MRI, JRuby, and TruffleRuby** — no native extensions
+**Ruby 2.7+ · Standard library · Rails and background jobs**
 
----
+[SDK guide](https://ipfly.world/sdk/ruby) · [Ruby source](ipfly_sdk.rb) · [Download](https://ipfly.world/libs/ruby-sdk/ipfly_sdk.rb) · [API reference](https://ipfly.world/documentation) · [All five SDKs](https://github.com/ipflyworld/geolocation-api#choose-your-integration)
 
-## Where this SDK belongs
+[Quick example](#suggest-a-workspace-time-zone) · [Batch and bulk](#batch-and-bulk-lookups) · [API methods](#api) · [Errors](#error-handling)
 
-This client is meant to run **server-side** — a Rails/Sinatra app, a Rake task, a Sidekiq/background worker, a plain script. It is not meant to be shipped inside a distributed application where your API token could be extracted. If you need geolocation results in a browser-facing app, put this SDK behind your own backend endpoint and call that endpoint from the client (see the [Sinatra/Rails proxy example](#examples) below), or use the IPFly JavaScript SDK with a domain-restricted token for prototyping.
-
----
-
-## Installation
-
-No gem is published — copy `ipfly_sdk.rb` into your project.
+## Install
 
 ```bash
-# from your project root
-curl -O https://ipfly.world/libs/ruby-sdk/ipfly_sdk.rb
+curl -fsSL https://ipfly.world/libs/ruby-sdk/ipfly_sdk.rb -o ipfly_sdk.rb
 ```
+
+Save as `lookup.rb` next to [ipfly_sdk.rb](ipfly_sdk.rb). The client uses Ruby's standard library and returns hashes with string keys.
+
+[Create a key](https://ipfly.world/billing/) and set `IPFLY_TOKEN` in the server environment. Never put the key in a browser bundle, mobile app or committed file. The API uses a query parameter for authentication. Keep request URLs, callback arguments and raw exceptions out of logs.
+
+## Suggest a workspace time zone
 
 ```ruby
 require_relative 'ipfly_sdk'
 
-client = IPFly::Client.new('YOUR_TOKEN')
-```
-
-### Requirements
-
-- Ruby 2.7+ (uses keyword arguments and `Struct` with a block; no newer syntax required)
-- No gems — just the Ruby standard library
-
----
-
-## Quick start
-
-```ruby
-require_relative 'ipfly_sdk'
-
-client = IPFly::Client.new(
-  'YOUR_TOKEN',
-  include: 'security' # optional: request the security/ASN field set on every call
-)
-
-# Look up a specific IP
-data = client.lookup('8.8.8.8')
-puts "#{data['city']} #{data['country_name']} VPN: #{data['security']['is_vpn']}"
-
-# Look up the caller's own IP (omit the ip argument)
-me = client.lookup_self
-puts "You appear to be in #{me['city']}"
-
-# Handle errors explicitly
+client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'))
 begin
-  client.lookup('not-an-ip')
+  data = client.lookup(ARGV.first || '8.8.8.8')
+  puts data.dig('time_zone', 'name') || 'UTC'
 rescue IPFly::Error => e
-  puts "#{e.code}: #{e.message}"
+  abort "IPFly lookup failed (#{e.status || e.code})"
 end
 ```
 
----
+Replace `8.8.8.8` with a public IPv4 address or try `2001:4860:4860::8888` for IPv6. Without an IP, the API looks up the caller's outbound address. For visitor geolocation, pass the IP your application obtains through its trusted proxy configuration.
+
+> [!TIP]
+> **SaaS integration**
+>
+> In Rails, set up one client in an initializer and read `request.remote_ip` after configuring trusted proxies. Only suggest a zone for new profiles. A user connecting from a hotel should keep their saved schedule.
+
+## Batch and bulk lookups
+
+| Task | Approach |
+| --- | --- |
+| Reuse the SDK cache and handle results in input order | `client.batch_lookup(ips, concurrency: 4)` runs individual lookups with bounded concurrency. |
+| Enrich up to 100 distinct IPs per HTTP request | [Bulk example](examples/bulk.rb) sends JSON to `POST /api?bulk=true` and handles errors per row. |
+| Add network risk signals | `client.lookup(ip, include: 'security')` requests optional data on eligible plans. Check for a missing `security` object before reading VPN or proxy flags. |
+
+### Run from a clone
+
+From a clone, run `ruby -c ipfly_sdk.rb` to check the source syntax. The examples load the client from the repository. The bulk example uses `Net::HTTP` and `JSON` directly.
+
+```bash
+ruby examples/lookup.rb
+ruby examples/bulk.rb
+```
+
+[Single IP example](examples/lookup.rb) · [Bulk POST example](examples/bulk.rb) · [Configuration](#configuration-reference) · [Error handling](#error-handling)
+
+Both examples use your IPFly quota. A batch of 20 successful addresses uses 20 lookups even if a filter returns only five rows. Check `successful` and `matched` separately. Pause on HTTP 429 and review your usage before resuming.
+
+### Customize the REST response
+
+The [bulk example](examples/bulk.rb) uses `fields=ip,country_code2`, `format=array` and `meta=true`. Edit its **HTTP query** to try the following options. The SDK's client methods have their own documented option sets.
+
+| Goal | REST query parameters |
+| --- | --- |
+| Get a local time zone and currency | `fields=time_zone.name,currency.code` |
+| Omit a hostname and keep empty coordinate keys | `exclude=hostname&mask=latitude,longitude` |
+| Export a flat report | `fields=ip,city,currency.code&flat=true&compact=true` |
+| Keep US rows in a batch | `fields=ip,country_code2&match=country_code2:US` |
+
+With `flat=true`, read `currency.code` as one literal key. Without it, read `code` inside `currency`. Field selection depends on the plan. Treat IP location as approximate and let users override inferred defaults.
+
+[Bulk API](https://ipfly.world/documentation#bulk) · [IP to location fields](https://ipfly.world/documentation#response-filtering) · [ASN and company data](https://ipfly.world/documentation#field-groups) · [Status codes](https://ipfly.world/documentation#errors)
 
 ## Configuration reference
 
@@ -83,7 +90,7 @@ All options are keyword arguments to `IPFly::Client.new(token, **options)`.
 | `rate_limit` | `Numeric` | `0` (unlimited) | Max requests/second this client will issue. |
 | `concurrency` | `Integer` | `6` | Default max worker threads for `batch_lookup`. |
 | `cache` | `Hash` | see below | Response cache settings (see next table). |
-| `debug` | `Boolean` | `false` | Print internal lifecycle events to `$stderr` (tokens are redacted). |
+| `debug` | `Boolean` | `false` | Print internal lifecycle events to `$stderr` in development only. |
 | `on_request` | `#call` | `nil` | `->(ip, url) { }` — fired right before a network request is sent. |
 | `on_response` | `#call` | `nil` | `->(ip, data, from_cache) { }` — fired after a successful lookup. |
 | `on_error` | `#call` | `nil` | `->(ip, error) { }` — fired when a lookup ultimately fails (after retries). |
@@ -101,7 +108,7 @@ All options are keyword arguments to `IPFly::Client.new(token, **options)`.
 
 ```ruby
 client = IPFly::Client.new(
-  'YOUR_TOKEN',
+  ENV.fetch('IPFLY_TOKEN'),
   cache: { storage: :file, path: '/tmp/ipfly_cache.json', ttl: 3600 }
 )
 ```
@@ -163,7 +170,7 @@ IPFly.valid_ip?('not-an-ip')             # false
 
 ## Response shape
 
-Successful lookups return the same JSON structure the IPFly API returns, unchanged, as a Ruby `Hash` with **string keys** (not symbols) — see the [IPFly API docs](https://ipfly.world) for the full field reference. Shape depends on your plan and the `include` value requested (`security` and ASN/company fields require Pro or higher).
+Successful lookups return the same JSON structure the IPFly API returns, unchanged, as a Ruby `Hash` with **string keys** (not symbols) — see the [IPFly API docs](https://ipfly.world/documentation) for the full field reference. ASN and company data depend on your plan. Security requires an eligible key and `include=security`.
 
 ```ruby
 {
@@ -173,7 +180,7 @@ Successful lookups return the same JSON structure the IPFly API returns, unchang
   "city" => "Mountain View",
   "latitude" => "37.4056",
   "longitude" => "-122.0775",
-  "time_zone" => { "name" => "America/New_York", "..." => "..." },
+  "time_zone" => { "name" => "America/Los_Angeles", "..." => "..." },
   "asn" => { "asn" => "AS15169", "name" => "Google LLC", "..." => "..." },
   "security" => { "is_vpn" => false, "is_tor" => false, "..." => "..." }
 }
@@ -198,21 +205,21 @@ All failures raise `IPFly::Error`, a `StandardError` subclass with:
 | `INVALID_IP` | The IP string failed local validation before any request was sent. |
 | `TIMEOUT` | The request exceeded `timeout`. |
 | `NETWORK_ERROR` | The request failed before a response was received (offline, DNS, connection refused, etc). |
-| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `#status` (401 = bad token, 403 = plan/permission issue, 404 = private/bogon IP, 429/5xx = retry-worthy). |
+| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `#status` (403 indicates an access problem, 429 indicates a usage limit). |
 | `BAD_RESPONSE` | The server responded but the body wasn't valid JSON. |
 
 ```ruby
-client = IPFly::Client.new('YOUR_TOKEN')
+client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'))
 
 begin
   client.lookup('8.8.8.8')
 rescue IPFly::Error => e
   if e.code == 'TIMEOUT'
     # retry later, log, fall back to a default
-  elsif e.status == 401
-    # token is invalid — surface a config error, don't retry
+  elsif e.status == 403
+    # check token and access restrictions — surface a config error, don't retry
   end
-  puts e.message
+  puts e.code
 end
 ```
 
@@ -223,8 +230,8 @@ end
 - **Caching** avoids re-querying the same IP within the TTL window — handy for a request handler looking up the same visitor repeatedly, or a batch job re-processing overlapping log files.
 - **De-duplication**: if two threads call `lookup('1.2.3.4')` at the same moment, only one HTTP request goes out; both get the same result.
 - **Rate limiting** is a courtesy limiter on the *client* side — it smooths bursts (e.g. a bulk-enrichment script) so you don't blow through your plan's requests/second in a tight loop.
-- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A `401`/`403`/`404` fails fast since retrying won't fix a bad token or a private IP.
-- **Threads, not `Ractor` or `Fiber`**: `batch_lookup` uses plain `Thread` objects in a worker pool, which is fine for I/O-bound HTTP calls even under MRI's GIL (the GIL releases during blocking I/O). No extra concurrency library required.
+- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A 4xx response fails fast since retrying won't fix a bad token or a private IP.
+- **Concurrency**: `batch_lookup` uses plain `Thread` objects in a worker pool, which is fine for I/O-bound HTTP calls even under MRI's GIL (the GIL releases during blocking I/O). No extra concurrency library required.
 
 ### Extending the cache
 
@@ -268,9 +275,12 @@ end
 
 ## Examples
 
+For public routes, configure trusted proxies, rate limits and access controls before deployment. Keep cache files outside the web root. Return only the fields needed by your UI.
+
 ### Enriching a CSV of visitor IPs
 
 ```ruby
+# Install the csv gem if your Ruby distribution omits it.
 require 'csv'
 require_relative 'ipfly_sdk'
 
@@ -297,12 +307,12 @@ client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'))
 
 get '/api/geo' do
   content_type :json
-  ip = params['ip'] || request.ip
+  ip = request.ip
   begin
-    client.lookup(ip, include: 'security').to_json
+    { country: client.lookup(ip)['country_code2'] }.to_json
   rescue IPFly::Error => e
     status e.status || 502
-    { error: e.code, message: e.message }.to_json
+    { error: e.code }.to_json
   end
 end
 ```
@@ -313,10 +323,10 @@ end
 class GeoController < ApplicationController
   def show
     client = Rails.application.config.x.ipfly_client # memoize this in an initializer
-    data = client.lookup(params[:ip] || request.remote_ip, include: 'security')
-    render json: data
+    data = client.lookup(request.remote_ip)
+    render json: { country: data['country_code2'] }
   rescue IPFly::Error => e
-    render json: { error: e.code, message: e.message }, status: e.status || 502
+    render json: { error: e.code }, status: e.status || 502
   end
 end
 ```
@@ -327,4 +337,4 @@ Your frontend (browser JS, mobile app, etc.) calls `/api/geo` on your own server
 
 ## License
 
-MIT — use it, fork it, ship it.
+[MIT](LICENSE)

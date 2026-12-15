@@ -308,9 +308,7 @@ module IPFly
       @limiter = RateLimiter.new(rate_limit)
 
       @pending_lock = Mutex.new
-      @pending_cond = ConditionVariable.new
-      @pending = {}          # key => true while a leader thread is working on it
-      @pending_results = {}  # key => [true, data] or [false, error]
+      @pending = {}
 
       @on_request = on_request
       @on_response = on_response
@@ -339,36 +337,27 @@ module IPFly
         end
       end
 
-      is_leader = false
-      @pending_lock.synchronize do
-        if @pending[key]
-          # Someone else is already fetching this key -- wait for them.
-          @pending_cond.wait(@pending_lock) while @pending[key]
-        else
-          @pending[key] = true
-          is_leader = true
+      # Waiters hold their own reference even after the entry leaves the map.
+      flight = @pending_lock.synchronize do
+        if (current = @pending[key])
+          current[:ready].wait(@pending_lock) until current[:done]
+          raise current[:error] if current[:error]
+
+          return current[:data]
         end
+        @pending[key] = { ready: ConditionVariable.new }
       end
-
-      unless is_leader
-        ok, payload = @pending_lock.synchronize { @pending_results[key] }
-        return payload if ok
-
-        raise payload
-      end
-
       begin
         data = perform(ip, effective_include, key, timeout)
-        @pending_lock.synchronize { @pending_results[key] = [true, data] }
-        data
-      rescue Error => e
-        @pending_lock.synchronize { @pending_results[key] = [false, e] }
+      rescue StandardError => failure
+        flight[:error] = failure
         raise
       ensure
         @pending_lock.synchronize do
+          flight[:data] = data
+          flight[:done] = true
           @pending.delete(key)
-          @pending_results.delete(key)
-          @pending_cond.broadcast
+          flight[:ready].broadcast
         end
       end
     end
@@ -470,8 +459,9 @@ module IPFly
 
     def do_request(ip, include, timeout)
       uri = build_uri(ip, include)
-      log("request #{uri.to_s.sub(@token, '***')}")
-      @on_request&.call(ip, uri.to_s)
+      safe_url = uri.to_s.sub(/\?token=[^&]*/, '?token=***')
+      log("request #{safe_url}")
+      @on_request&.call(ip, safe_url)
 
       effective_timeout = timeout || @timeout
 

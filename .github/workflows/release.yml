@@ -1,0 +1,55 @@
+name: Test and release the IPFly gem
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        ruby: ['3.3', '3.4', '4.0']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '${{ matrix.ruby }}'
+      - name: Test an isolated installation
+        run: |
+          gem build ipfly.gemspec --strict --output ipfly.gem
+          gem install --local --no-document --install-dir "$RUNNER_TEMP/gems" ./ipfly.gem
+          GEM_PATH="$RUNNER_TEMP/gems:$(gem env gempath)" ruby test/package_test.rb
+
+  publish:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: verify
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.4'
+      - name: Check tag and build package
+        run: |
+          version=$(ruby -ripfly_sdk -I. -e 'print IPFly::VERSION')
+          test "$GITHUB_REF_NAME" = "v$version"
+          gem build ipfly.gemspec --strict --output ipfly.gem
+      - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+      - run: gem push --host https://rubygems.org ./ipfly.gem

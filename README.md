@@ -8,13 +8,23 @@ The [IPFly](https://ipfly.world/) Ruby client turns an IPv4 or IPv6 address into
 
 [Quick example](#suggest-a-workspace-time-zone) · [Batch and bulk](#batch-and-bulk-lookups) · [API methods](#api) · [Errors](#error-handling)
 
-## Install
+## Install from source
+
+To use the RubyGems layout from a checkout, run these commands in the repository root. The installed gem exposes `require 'ipfly'`.
+
+```bash
+gem build ipfly.gemspec
+gem install --local ipfly-1.0.0.gem
+ruby -ripfly -e 'puts IPFly::VERSION'
+```
+
+### Standalone download
 
 ```bash
 curl -fsSL https://ipfly.world/libs/ruby-sdk/ipfly_sdk.rb -o ipfly_sdk.rb
 ```
 
-Save as `lookup.rb` next to [ipfly_sdk.rb](ipfly_sdk.rb). The client uses Ruby's standard library and returns hashes with string keys.
+Save the example as `lookup.rb` next to [ipfly_sdk.rb](ipfly_sdk.rb). When using the installed gem, replace the first line with `require 'ipfly'`. Results are hashes with string keys.
 
 [Create a key](https://ipfly.world/billing/) and set `IPFLY_TOKEN` in the server environment. Never put the key in a browser bundle, mobile app or committed file. The API uses a query parameter for authentication. Keep request URLs, callback arguments and raw exceptions out of logs.
 
@@ -91,7 +101,7 @@ All options are keyword arguments to `IPFly::Client.new(token, **options)`.
 | `concurrency` | `Integer` | `6` | Default max worker threads for `batch_lookup`. |
 | `cache` | `Hash` | see below | Response cache settings (see next table). |
 | `debug` | `Boolean` | `false` | Print internal lifecycle events to `$stderr` in development only. |
-| `on_request` | `#call` | `nil` | `->(ip, url) { }` — fired right before a network request is sent. |
+| `on_request` | `#call` | `nil` | `->(ip, url) { }` receives the IP and a URL with the token masked. |
 | `on_response` | `#call` | `nil` | `->(ip, data, from_cache) { }` — fired after a successful lookup. |
 | `on_error` | `#call` | `nil` | `->(ip, error) { }` — fired when a lookup ultimately fails (after retries). |
 | `on_cache_hit` | `#call` | `nil` | `->(ip, data) { }` — fired when a cached response is served instead of a network call. |

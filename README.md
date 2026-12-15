@@ -8,7 +8,17 @@ The [IPFly](https://ipfly.world/) Ruby client turns an IPv4 or IPv6 address into
 
 [Quick example](#suggest-a-workspace-time-zone) · [Batch and bulk](#batch-and-bulk-lookups) · [API methods](#api) · [Errors](#error-handling)
 
-## Install from source
+## Install from RubyGems
+
+Install [ipfly](https://rubygems.org/gems/ipfly) in your Ruby environment.
+
+```bash
+gem install ipfly
+```
+
+For Rails or another Bundler application, run `bundle add ipfly`. Load the gem with `require 'ipfly'`.
+
+### Build from source
 
 To use the RubyGems layout from a checkout, run these commands in the repository root. The installed gem exposes `require 'ipfly'`.
 
@@ -24,14 +34,14 @@ ruby -ripfly -e 'puts IPFly::VERSION'
 curl -fsSL https://ipfly.world/libs/ruby-sdk/ipfly_sdk.rb -o ipfly_sdk.rb
 ```
 
-Save the example as `lookup.rb` next to [ipfly_sdk.rb](ipfly_sdk.rb). When using the installed gem, replace the first line with `require 'ipfly'`. Results are hashes with string keys.
+For the standalone file, save the example as `lookup.rb` next to [ipfly_sdk.rb](ipfly_sdk.rb) and replace `require 'ipfly'` with `require_relative 'ipfly_sdk'`. Results are hashes with string keys.
 
 [Create a key](https://ipfly.world/billing/) and set `IPFLY_TOKEN` in the server environment. Never put the key in a browser bundle, mobile app or committed file. The API uses a query parameter for authentication. Keep request URLs, callback arguments and raw exceptions out of logs.
 
 ## Suggest a workspace time zone
 
 ```ruby
-require_relative 'ipfly_sdk'
+require 'ipfly'
 
 client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'))
 begin
@@ -292,7 +302,7 @@ For public routes, configure trusted proxies, rate limits and access controls be
 ```ruby
 # Install the csv gem if your Ruby distribution omits it.
 require 'csv'
-require_relative 'ipfly_sdk'
+require 'ipfly'
 
 client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'), cache: { storage: :file, path: 'geo_cache.json' })
 
@@ -311,7 +321,7 @@ end
 
 ```ruby
 require 'sinatra'
-require_relative 'ipfly_sdk'
+require 'ipfly'
 
 client = IPFly::Client.new(ENV.fetch('IPFLY_TOKEN'))
 
